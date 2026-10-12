@@ -1,11 +1,11 @@
 [project]
 name = "sltcodec"
-version = "2.7.3"
+version = "2.7.4"
 description = "Decode and encode bytearrays according to struct layout definitions using sltcore."
 readme = "README_pypi.md"
 requires-python = ">=3.12"
 dependencies = [
-    "sltcalc>=1.1.1",
+    "sltcalc>=1.1.2",
     "sltcore>=1.7.1",
 ]
 license = "MIT"

@@ -1073,3 +1073,34 @@ def test_notify_progress_always_reports_completion(monkeypatch):
     """Test 1.0 is reported even if throttling conditions are not met."""
     reported = _run_notify(monkeypatch, [(0.0, 9995), (0.01, 10000)])
     assert reported == [0.9995, 1.0]
+
+def test_get_struct_def_returns_none_on_zero_division():
+    """Test that a failing type expression is treated as an unknown type."""
+    assert codec_module._get_struct_def("1 / 0") is None
+
+
+def test_decode_fixed_repeat_fills_none_when_data_runs_out():
+    """Test a fixed repeat count yields None for missing elements and tail."""
+    repeated = FieldDef(name="value",
+                        offset=InfoSize(0, 0),
+                        size=InfoSize(1, 0),
+                        type="unsigned int",
+                        repeat=3)
+    tail = FieldDef(name="tail",
+                    offset=InfoSize(3, 0),
+                    size=InfoSize(1, 0),
+                    type="unsigned int")
+
+    decoded = decode(layout_for([repeated, tail]), bytearray(b"\x01\x02"))
+
+    assert [f.value for f in decoded.field_instances] == [1, 2, None, None]
+
+
+@pytest.mark.parametrize("content", ["{not json", "[]", '{"struct_dict": {"A": 1}}'])
+def test_load_struct_layout_raises_value_error_on_invalid_file(tmp_path, content):
+    """Test malformed layout files raise ValueError with the file path."""
+    path = tmp_path / "layout.json"
+    path.write_text(content, encoding="utf-8")
+
+    with pytest.raises(ValueError, match="layout.json"):
+        codec_module.load_struct_layout(path)

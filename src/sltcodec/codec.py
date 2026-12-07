@@ -5,7 +5,7 @@ import json
 import re
 import time
 from pathlib import Path
-from typing import Any, Callable
+from typing import Any, Callable, Iterator
 
 from sltcalc import SltEval
 from sltcore import Info, InfoSize, bits_get, bits_set, virtual_bytearray
@@ -22,9 +22,6 @@ PRIMITIVE_TYPES = {
     "bytearray",
     "bytes",
 }
-
-# Backward-compatible alias for internal usage.
-_PRIMITIVE_TYPES = PRIMITIVE_TYPES
 
 _DEFAULT_PADDING_ALIGNMENT_BITS = 32
 
@@ -58,13 +55,15 @@ def _notify_progress(progress_callback: ProgressCallback | None,
     progress_callback(progress)
 
 
-def _estimate_encode_total_bits(struct_instance: StructInstance,
-                                initial_size_bits: int,
-                                env: dict[str, Any] | None = None) -> int:
-    """Estimate encoded top-level extent before mutating the output buffer."""
-    env = dict(env) if env is not None else {}
-    total_bits = max(struct_instance.size.bits, initial_size_bits)
+def _iter_encode_fields(
+    struct_instance: StructInstance, env: dict[str, Any]
+) -> Iterator[tuple[FieldDef, Any, InfoSize, InfoSize]]:
+    """Yield each concrete (field_def, value, offset, size) slot to encode.
 
+    Repeated fields are expanded per element. ``env`` is updated with the
+    yielded value after the consumer resumes the iteration, so consumers see
+    the environment as it was before the field was registered.
+    """
     for field_value in struct_instance.field_instances:
         field_def = field_value.field_def
         repeat_until_end = field_def.repeat == "end"
@@ -74,28 +73,36 @@ def _estimate_encode_total_bits(struct_instance: StructInstance,
             padding_size = _resolve_info_size(field_def.size, env)
             value = bytearray(padding_size.bytes)
         if repeat_until_end:
-            repeat_values = list(value)
-            repeat = len(repeat_values)
+            repeat = len(list(value))
         if repeat is not None and repeat > 1:
             current_offset = _resolve_info_size(field_def.offset, env)
-            values = repeat_values if repeat_until_end else list(value)
+            values = list(value)
 
             for i in range(repeat):
                 field_def_repeat = _repeated_field_def(field_def, i,
                                                        current_offset,
                                                        field_def.size)
                 resolved_size = _resolve_info_size(field_def_repeat.size, env)
-                total_bits = max(total_bits,
-                                 (current_offset + resolved_size).bits)
+                yield field_def_repeat, values[i], current_offset, resolved_size
                 env[field_def_repeat.name] = values[i]
-                if isinstance(current_offset, InfoSize):
-                    current_offset += resolved_size
+                current_offset += resolved_size
             continue
 
         resolved_offset = _resolve_info_size(field_def.offset, env)
         resolved_size = _resolve_info_size(field_def.size, env)
-        total_bits = max(total_bits, (resolved_offset + resolved_size).bits)
+        yield field_def, value, resolved_offset, resolved_size
         env[field_def.name] = value
+
+
+def _estimate_encode_total_bits(struct_instance: StructInstance,
+                                initial_size_bits: int,
+                                env: dict[str, Any] | None = None) -> int:
+    """Estimate encoded top-level extent before mutating the output buffer."""
+    env = dict(env) if env is not None else {}
+    total_bits = max(struct_instance.size.bits, initial_size_bits)
+
+    for _, _, offset, size in _iter_encode_fields(struct_instance, env):
+        total_bits = max(total_bits, (offset + size).bits)
 
     return total_bits
 
@@ -145,8 +152,25 @@ def save_struct_layout(struct_layout: StructLayout, path: str | Path) -> None:
 
 
 def load_struct_layout(path: str | Path) -> StructLayout:
-    """Load a StructLayout from a JSON file."""
-    data = json.loads(Path(path).read_text(encoding="utf-8"))
+    """Load a StructLayout from a JSON file.
+
+    Raises
+    ------
+    ValueError
+        If the file is not valid JSON or does not describe a StructLayout.
+    """
+    text = Path(path).read_text(encoding="utf-8")
+    try:
+        return _struct_layout_from_payload(json.loads(text))
+    except (json.JSONDecodeError, KeyError, TypeError, ValueError,
+            AttributeError) as exc:
+        raise ValueError(f"Invalid struct layout file '{path}': {exc!r}") from exc
+
+
+def _struct_layout_from_payload(data: Any) -> StructLayout:
+    """Build a StructLayout from a parsed JSON payload."""
+    if not isinstance(data, dict):
+        raise TypeError("top-level JSON value must be an object")
 
     type_payload = data.get("type_dict")
     if isinstance(type_payload, dict):
@@ -276,14 +300,14 @@ def _resolve_field_type(field_type: str | StructDef,
     """Resolve a field type that can be primitive, named, or nested."""
     if isinstance(field_type, StructDef):
         return field_type
-    if field_type in _PRIMITIVE_TYPES:
+    if field_type in PRIMITIVE_TYPES:
         return field_type
 
     resolved_struct_def = _get_struct_def(field_type, type_dict, env)
     if isinstance(resolved_struct_def, StructDef):
         return resolved_struct_def
     if (isinstance(resolved_struct_def, str)
-            and resolved_struct_def in _PRIMITIVE_TYPES):
+            and resolved_struct_def in PRIMITIVE_TYPES):
         return resolved_struct_def
     return field_type
 
@@ -439,44 +463,13 @@ def encode(
     has_padding = False
     total_bits = _estimate_encode_total_bits(struct_instance, len(buf) * 8, env)
 
-    for field_value in struct_instance.field_instances:
-        field_def = field_value.field_def
-        repeat_until_end = field_def.repeat == "end"
-        repeat = _resolve_repeat(field_def.repeat, env)
-        if _is_padding_field_def(field_def):
-            has_padding = True
-        value = field_value.value
-        if _is_padding_field_def(field_def):
-            padding_size = _resolve_info_size(field_def.size, env)
-            value = bytearray(padding_size.bytes)
-        if repeat_until_end:
-            repeat_values = list(value)
-            repeat = len(repeat_values)
-        if repeat is not None and repeat > 1:
-            current_offset = _resolve_info_size(field_def.offset, env)
-            values = repeat_values if repeat_until_end else list(value)
-
-            for i in range(repeat):
-                field_def_repeat = _repeated_field_def(field_def, i,
-                                                       current_offset,
-                                                       field_def.size)
-                resolved_size = _resolve_info_size(field_def_repeat.size, env)
-                encode_field(field_def_repeat, values[i], buf, env, type_dict,
-                             padding_alignment_bits)
-                _notify_progress(progress_callback, progress_state,
-                                 current_offset, resolved_size, total_bits)
-                env[field_def_repeat.name] = values[i]
-                if isinstance(current_offset, InfoSize):
-                    current_offset += resolved_size
-            continue
-
-        resolved_offset = _resolve_info_size(field_def.offset, env)
-        resolved_size = _resolve_info_size(field_def.size, env)
+    for field_def, value, offset, size in _iter_encode_fields(
+            struct_instance, env):
+        has_padding = has_padding or _is_padding_field_def(field_def)
         encode_field(field_def, value, buf, env, type_dict,
                      padding_alignment_bits)
-        _notify_progress(progress_callback, progress_state, resolved_offset,
-                         resolved_size, total_bits)
-        env[field_def.name] = value
+        _notify_progress(progress_callback, progress_state, offset, size,
+                         total_bits)
 
     if has_padding and struct_instance.size.bytes > len(buf):
         buf.extend(b"\x00" * (struct_instance.size.bytes - len(buf)))
@@ -515,11 +508,17 @@ def decode_field(
     size = _resolve_info_size(field_def.size, env)
     if size.byte == 0 and size.bit == 0:
         return None
-    info = bits_get(data, offset, size, scale=field_def.scale)
+    resolved_type = _resolve_field_type(field_def.type, type_dict, env)
+    read_size = size
+    if isinstance(resolved_type, StructDef):
+        # sltcore range-checks reads; nested structs may be shorter than declared.
+        available_bits = max(len(data) * 8 - offset.bits, 0)
+        if size.bits > available_bits:
+            read_size = InfoSize(0, available_bits)
+    info = bits_get(data, offset, read_size, scale=field_def.scale)
     byte_swap = _resolve_byte_swap(field_def, env)
     if byte_swap:
         info = info.byte_swap
-    resolved_type = _resolve_field_type(field_def.type, type_dict, env)
     nested_value = None
     if isinstance(resolved_type, StructDef):
         nested_layout = _layout_for_struct_def(resolved_type,
@@ -692,6 +691,97 @@ def decode(
 
         current_position = target_offset
 
+    def decode_repeat_until_end(field_index: int, field_def: FieldDef) -> bool:
+        """Decode a repeat="end" field. Return True if decoding must stop."""
+        nonlocal current_position
+        current_offset = _resolve_info_size(field_def.offset, env)
+        i = 0
+        while True:
+            if current_offset.bits >= data_bits:
+                if i == 0:
+                    append_none_tail(
+                        field_index,
+                        _repeated_field_def(field_def, i, current_offset,
+                                            field_def.size),
+                    )
+                    return True
+                return False
+
+            append_padding_until(current_offset)
+
+            field_def_repeat = _repeated_field_def(field_def, i,
+                                                   current_offset,
+                                                   field_def.size)
+            resolved_size = _resolve_info_size(field_def_repeat.size, env)
+            if resolved_size.bits <= 0:
+                return False
+            if is_out_of_range(current_offset, resolved_size):
+                if i == 0:
+                    append_none_tail(field_index, field_def_repeat)
+                    return True
+                return False
+
+            field_instance = decode_field(field_def_repeat, data, env,
+                                          type_dict, padding_alignment_bits)
+            if field_instance is not None:
+                env[field_instance.field_def.name] = field_instance.value
+                result.field_instances.append(field_instance)
+                actual_size = field_instance.field_def.size
+                _notify_progress(progress_callback, progress_state,
+                                 current_offset, actual_size, data_bits)
+            else:
+                actual_size = resolved_size
+
+            current_offset += actual_size
+            current_position = current_offset
+            i += 1
+
+    def decode_repeat_count(field_index: int, field_def: FieldDef,
+                            repeat: int) -> bool:
+        """Decode a field repeated a fixed number of times.
+
+        Return True if decoding must stop because data ran out.
+        """
+        nonlocal current_position
+        current_offset = _resolve_info_size(field_def.offset, env)
+        for i in range(repeat):
+            field_def_repeat = _repeated_field_def(field_def, i, current_offset,
+                                                   field_def.size)
+            resolved_size = _resolve_info_size(field_def_repeat.size, env)
+            if is_out_of_range(current_offset, resolved_size):
+                result.field_instances.append(
+                    FieldInstance(field_def=field_def_repeat, value=None))
+                next_offset = current_offset
+                for remaining_index in range(i + 1, repeat):
+                    next_offset += resolved_size
+                    remaining_field_def = _repeated_field_def(
+                        field_def,
+                        remaining_index,
+                        next_offset,
+                        field_def.size,
+                    )
+                    result.field_instances.append(
+                        FieldInstance(field_def=remaining_field_def,
+                                      value=None))
+                for tail_field_def in field_defs[field_index + 1:]:
+                    result.field_instances.append(
+                        FieldInstance(field_def=tail_field_def, value=None))
+                return True
+            append_padding_until(current_offset)
+            field_instance = decode_field(field_def_repeat, data, env,
+                                          type_dict, padding_alignment_bits)
+            if field_instance is not None:
+                env[field_instance.field_def.name] = field_instance.value
+                result.field_instances.append(field_instance)
+                actual_size = field_instance.field_def.size
+                _notify_progress(progress_callback, progress_state,
+                                 current_offset, actual_size, data_bits)
+            else:
+                actual_size = resolved_size
+            current_offset += actual_size
+            current_position = current_offset
+        return False
+
     for field_index, field_def in enumerate(field_defs):
         repeat_until_end = field_def.repeat == "end"
         repeat = (None if repeat_until_end else _resolve_repeat(
@@ -717,99 +807,13 @@ def decode(
                                     _resolve_info_size(field_def.size, env))
             continue
         # Handle repeated fields
-        current_offset = _resolve_info_size(field_def.offset, env)
         if repeat_until_end:
-            stop_decoding = False
-            i = 0
-            while True:
-                if current_offset.bits >= data_bits:
-                    if i == 0:
-                        append_none_tail(
-                            field_index,
-                            _repeated_field_def(field_def, i, current_offset,
-                                                field_def.size),
-                        )
-                        stop_decoding = True
-                    break
-
-                append_padding_until(current_offset)
-
-                field_def_repeat = _repeated_field_def(field_def, i,
-                                                       current_offset,
-                                                       field_def.size)
-                resolved_size = _resolve_info_size(field_def_repeat.size, env)
-                if resolved_size.bits <= 0:
-                    break
-                if is_out_of_range(current_offset, resolved_size):
-                    if i == 0:
-                        append_none_tail(field_index, field_def_repeat)
-                        stop_decoding = True
-                    break
-
-                field_instance = decode_field(field_def_repeat, data, env,
-                                              type_dict, padding_alignment_bits)
-                if field_instance is not None:
-                    env[field_instance.field_def.name] = field_instance.value
-                    result.field_instances.append(field_instance)
-                    actual_size = field_instance.field_def.size
-                    _notify_progress(progress_callback, progress_state,
-                                     current_offset, actual_size, data_bits)
-                else:
-                    actual_size = resolved_size
-
-                if isinstance(current_offset, InfoSize) and isinstance(
-                        actual_size, InfoSize):
-                    current_offset += actual_size
-                    current_position = current_offset
-                i += 1
-            if stop_decoding:
-                stop_due_to_out_of_range = True
-                break
-            continue
-
-        for i in range(repeat):
-            field_def_repeat = _repeated_field_def(field_def, i, current_offset,
-                                                   field_def.size)
-            resolved_size = _resolve_info_size(field_def_repeat.size, env)
-            if is_out_of_range(current_offset, resolved_size):
-                result.field_instances.append(
-                    FieldInstance(field_def=field_def_repeat, value=None))
-                next_offset = current_offset
-                for remaining_index in range(i + 1, repeat):
-                    if isinstance(next_offset, InfoSize):
-                        next_offset += resolved_size
-                    remaining_field_def = _repeated_field_def(
-                        field_def,
-                        remaining_index,
-                        next_offset,
-                        field_def.size,
-                    )
-                    result.field_instances.append(
-                        FieldInstance(field_def=remaining_field_def,
-                                      value=None))
-                for tail_field_def in field_defs[field_index + 1:]:
-                    result.field_instances.append(
-                        FieldInstance(field_def=tail_field_def, value=None))
-                stop_due_to_out_of_range = True
-                break
-            append_padding_until(current_offset)
-            field_instance = decode_field(field_def_repeat, data, env,
-                                          type_dict, padding_alignment_bits)
-            if field_instance is not None:
-                env[field_instance.field_def.name] = field_instance.value
-                result.field_instances.append(field_instance)
-                actual_size = field_instance.field_def.size
-                _notify_progress(progress_callback, progress_state,
-                                 current_offset, actual_size, data_bits)
-            else:
-                actual_size = _resolve_info_size(field_def_repeat.size, env)
-            if isinstance(current_offset, InfoSize) and isinstance(
-                    actual_size, InfoSize):
-                current_offset += actual_size
-                current_position = current_offset
+            stopped = decode_repeat_until_end(field_index, field_def)
         else:
-            continue
-        break
+            stopped = decode_repeat_count(field_index, field_def, repeat)
+        if stopped:
+            stop_due_to_out_of_range = True
+            break
 
     if stop_due_to_out_of_range:
         result._sort_field_instances()
@@ -863,10 +867,11 @@ def _get_struct_def(
     stleval = SltEval(env)
     try:
         eval_result = stleval.eval(struct_def_name)
-    except (SyntaxError, NameError, TypeError, ValueError):
+    except (SyntaxError, NameError, TypeError, ValueError,
+            ZeroDivisionError):
         return None
 
-    if isinstance(eval_result, str) and eval_result in _PRIMITIVE_TYPES:
+    if isinstance(eval_result, str) and eval_result in PRIMITIVE_TYPES:
         return eval_result
     if (isinstance(eval_result, str) and struct_dict
             and eval_result in struct_dict):

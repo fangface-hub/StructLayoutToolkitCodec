@@ -1,12 +1,12 @@
 [project]
 name = "sltcodec"
-version = "2.7.5"
+version = "2.7.6"
 description = "Decode and encode bytearrays according to struct layout definitions using sltcore."
 readme = "README_pypi.md"
 requires-python = ">=3.12"
 dependencies = [
     "sltcalc>=1.2.0",
-    "sltcore>=1.7.2",
+    "sltcore>=1.7.3",
 ]
 license = "MIT"
 license-files = ["LICENSE"]
@@ -30,7 +30,7 @@ packages = ["src/sltcodec"]
 
 [dependency-groups]
 dev = [
-    "pytest>=9.1.1",
+    "pytest>=9.2.0",
 ]
 
 [tool.pytest.ini_options]

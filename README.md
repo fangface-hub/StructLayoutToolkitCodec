@@ -126,7 +126,10 @@ Version bump scripts are provided for patch, minor, and major releases:
 ```
 
 Review the generated version change and run the full test suite before
-building or publishing a package.
+building or publishing a package. The manually triggered PyPI and TestPyPI
+workflows use Trusted Publishing with the `pypi` and `testpypi` GitHub
+environments, respectively; no API token secrets are required. The PyPI
+workflow creates a GitHub release after publishing.
 
 ## Build
 

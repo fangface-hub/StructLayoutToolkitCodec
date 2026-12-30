@@ -1,6 +1,6 @@
 [project]
 name = "sltcodec"
-version = "2.7.6"
+version = "2.7.7"
 description = "Decode and encode bytearrays according to struct layout definitions using sltcore."
 readme = "README_pypi.md"
 requires-python = ">=3.12"
@@ -17,7 +17,7 @@ keywords = ["struct", "byte", "layout", "serialization", "deserialization"]
 
 [project.urls]
 Homepage = "https://github.com/fangface-hub/StructLayoutToolkitCodec"
-Documentation = "https://readthedocs.org"
+Documentation = "https://fangface-hub.github.io/StructLayoutToolkitCodec/"
 Repository = "https://github.com/fangface-hub/StructLayoutToolkitCodec"
 Issues = "https://github.com/fangface-hub/StructLayoutToolkitCodec/issues"
 
@@ -31,6 +31,9 @@ packages = ["src/sltcodec"]
 [dependency-groups]
 dev = [
     "pytest>=9.2.0",
+]
+docs = [
+    "sphinx>=8.2.3",
 ]
 
 [tool.pytest.ini_options]

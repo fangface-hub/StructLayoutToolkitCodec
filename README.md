@@ -40,6 +40,39 @@ Tests are organized by responsibility:
 - `tests/test_types.py`: field, enum, structure, and instance behavior
 - `tests/test_persistence.py`: `StructLayout` JSON persistence
 
+## API Documentation
+
+The [API documentation](https://fangface-hub.github.io/StructLayoutToolkitCodec/)
+is generated from the package docstrings with Sphinx and published to GitHub
+Pages as HTML, with a PDF download. The `API documentation` workflow runs when
+a GitHub Release is published and can also be started manually. Configure
+GitHub Pages to use **GitHub Actions** as its source before the first
+deployment.
+
+To build the documentation locally, install `uv`, `make`, `latexmk`, and the
+LaTeX packages needed by Sphinx. On Ubuntu, install them with:
+
+```bash
+sudo apt-get update
+sudo apt-get install -y make latexmk texlive-latex-recommended texlive-latex-extra texlive-fonts-recommended texlive-plain-generic
+```
+
+Then run the build script from the repository root. It uses the `docs` uv
+dependency group to create both HTML and PDF output:
+
+```bash
+bash docs/build.sh
+```
+
+On Windows, install a LaTeX distribution that provides `latexmk` and run:
+
+```powershell
+./docs/build.ps1
+```
+
+The generated site is in `docs/_build/html/`; the PDF is
+`docs/_build/html/sltcodec-api.pdf`.
+
 ## Source Layout
 
 ```text
@@ -47,7 +80,8 @@ src/sltcodec/
     __init__.py    Public package exports
     codec.py       Encoding, decoding, and layout persistence
     types.py       Field, enum, structure, and layout types
-tests/             Pytest test modules
+docs/                  Sphinx API documentation source and build scripts
+tests/                 Pytest test modules
 ```
 
 ## Public API Changes

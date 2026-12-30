@@ -698,9 +698,10 @@ class EnumDict(MutableMapping):
 
     def items_dict(self) -> Dict[str, "EnumDef"]:
         """Return the underlying dictionary of EnumDef objects.
-           Returns:
-               Dict[str, EnumDef]: The underlying dictionary
-               of EnumDef objects."""
+
+        Returns:
+            Dict[str, EnumDef]: The underlying dictionary of EnumDef objects.
+        """
         return self._items
 
 
@@ -729,9 +730,10 @@ class StructDict(MutableMapping):
 
     def items_dict(self) -> Dict[str, "StructDef"]:
         """Return the underlying dictionary of StructDef objects.
-           Returns:
-               Dict[str, StructDef]: The underlying dictionary
-               of StructDef objects."""
+
+        Returns:
+            Dict[str, StructDef]: The underlying dictionary of StructDef objects.
+        """
         return self._items
 
 
